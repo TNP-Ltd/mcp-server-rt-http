@@ -3,56 +3,52 @@
 // out. MCP over stdio is one JSON-RPC message per line in each direction. Requests are passed to
 // mcp-server-rt as they are, apart from defaults added to some tool arguments; responses to
 // tools/call and tools/list are transformed; everything else is passed back unchanged.
+// It can serve several RTs behind one set of tools, one mcp-server-rt each (config.mjs, router.mjs).
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { applyArgumentDefaults, transformResult, transformToolList } from "./transform.mjs";
+import { instancesFromEnv, serverEnv } from "./config.mjs";
+import { createRouter } from "./router.mjs";
 
-const server = spawn(process.env.RT_COMPACT_SERVER ?? "mcp-server-rt", process.argv.slice(2), {
-  stdio: ["pipe", "pipe", "inherit"],
+const die = (message) => { console.error(`rt-compact: ${message}`); process.exit(1); };
+
+let instances;
+try { instances = instancesFromEnv(process.env); } catch (err) { die(err.message); }
+
+const servers = instances.map((instance) => {
+  const server = spawn(process.env.RT_COMPACT_SERVER ?? "mcp-server-rt", process.argv.slice(2), {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: serverEnv(process.env, instance),
+  });
+  server.on("error", (err) => die(`cannot start mcp-server-rt for ${instance.name}: ${err.message}`));
+  // One server gone is all of them: exit, and let the container restart.
+  server.on("exit", (code, signal) => {
+    for (const s of servers) if (s !== server) s.kill();
+    process.exit(code ?? (signal ? 1 : 0));
+  });
+  return server;
 });
-server.on("error", (err) => { console.error(`rt-compact: cannot start mcp-server-rt: ${err.message}`); process.exit(1); });
-server.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => server.kill(sig));
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => servers.forEach((s) => s.kill(sig)));
 
-// Request id -> tool name for tools/call, or "tools/list".
-const pending = new Map();
-const key = (id) => JSON.stringify(id);
+const write = (stream, msg) => stream.write(`${JSON.stringify(msg)}\n`);
+const router = createRouter({
+  instances,
+  send: (i, msg) => write(servers[i].stdin, msg),
+  reply: (msg) => write(process.stdout, msg),
+});
 
-function forEachMessage(line, fn) {
+// A line that isn't JSON is passed on as it is: to the first server, or to the client.
+const onLine = (handle, passOn) => (line) => {
+  if (!line.trim()) return;
   let msg;
-  try { msg = JSON.parse(line); } catch { return line; }
-  const out = Array.isArray(msg) ? msg.map(fn) : fn(msg);
-  return JSON.stringify(out);
-}
-
-function onRequest(msg) {
-  if (msg?.id === undefined || msg.id === null) return msg;
-  if (msg.method === "tools/list") pending.set(key(msg.id), "tools/list");
-  if (msg.method === "tools/call" && typeof msg.params?.name === "string") {
-    pending.set(key(msg.id), msg.params.name);
-    return { ...msg, params: { ...msg.params, arguments: applyArgumentDefaults(msg.params.name, msg.params.arguments) } };
-  }
-  return msg;
-}
-
-function onResponse(msg) {
-  if (msg?.id === undefined || msg.id === null || msg.method !== undefined) return msg;
-  const tool = pending.get(key(msg.id));
-  if (tool === undefined) return msg;
-  pending.delete(key(msg.id));
-  if (!msg.result) return msg;
-  try {
-    return { ...msg, result: tool === "tools/list" ? transformToolList(msg.result) : transformResult(tool, msg.result) };
-  } catch (err) {
-    // Never lose a result to a bug here: pass it on untransformed.
-    console.error(`rt-compact: could not transform ${tool} result: ${err.stack ?? err}`);
-    return msg;
-  }
-}
+  try { msg = JSON.parse(line); } catch { return passOn(line); }
+  handle(msg);
+};
 
 createInterface({ input: process.stdin, crlfDelay: Infinity })
-  .on("line", (line) => { if (line.trim()) server.stdin.write(`${forEachMessage(line, onRequest)}\n`); })
-  .on("close", () => server.stdin.end());
+  .on("line", onLine(router.fromClient, (line) => servers[0].stdin.write(`${line}\n`)))
+  .on("close", () => servers.forEach((s) => s.stdin.end()));
 
-createInterface({ input: server.stdout, crlfDelay: Infinity })
-  .on("line", (line) => { if (line.trim()) process.stdout.write(`${forEachMessage(line, onResponse)}\n`); });
+servers.forEach((server, i) => {
+  createInterface({ input: server.stdout, crlfDelay: Infinity })
+    .on("line", onLine((msg) => router.fromServer(i, msg), (line) => process.stdout.write(`${line}\n`)));
+});

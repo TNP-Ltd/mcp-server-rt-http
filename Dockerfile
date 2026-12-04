@@ -7,8 +7,9 @@ LABEL org.opencontainers.image.title="mcp-server-rt" \
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
-# rt-compact runs mcp-server-rt and shrinks its read-tool results (compact/transform.mjs).
-COPY compact/index.mjs compact/transform.mjs /app/compact/
+# rt-compact runs mcp-server-rt and shrinks its read-tool results (compact/transform.mjs), for one RT
+# or several behind one set of tools (compact/router.mjs).
+COPY compact/index.mjs compact/transform.mjs compact/config.mjs compact/router.mjs /app/compact/
 RUN chmod 755 /app/compact/index.mjs && ln -s /app/compact/index.mjs /usr/local/bin/rt-compact
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 

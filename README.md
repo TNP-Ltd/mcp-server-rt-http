@@ -33,6 +33,29 @@ docker run ... ghcr.io/<owner>/<repo>:0.3.0-1 \
 
 and give the RT user only the rights it needs.
 
+## Several RTs
+
+One server can serve several RTs with a single set of tools, so a client's context holds each tool
+once rather than once per RT. Every tool gets a required argument `rt` naming the RT, described with
+what each holds; calls go to that RT's mcp-server-rt (one per RT, each with only its own URL and token).
+
+| Variable | |
+| --- | --- |
+| `RT_INSTANCES` | The RTs' names, comma-separated, e.g. `helpdesk,bpms`: the values of `rt` |
+| `RT_URL_<NAME>` | That RT's URL. `NAME` is the name in capitals, other characters as `_` |
+| `RT_TOKEN_<NAME>` or `RT_TOKEN_FILE_<NAME>` | Its auth token, or a file holding it |
+| `RT_ABOUT_<NAME>` | Optional: what that RT holds, for the model choosing one |
+
+```
+docker run --rm -p 8000:8000 -e SUPERGATEWAY_API_KEY=<random> \
+  -e RT_INSTANCES=helpdesk,bpms \
+  -e RT_URL_HELPDESK=https://helpdesk.example.com -e RT_TOKEN_HELPDESK=<token> -e RT_ABOUT_HELPDESK="faults and support" \
+  -e RT_URL_BPMS=https://bpms.example.com -e RT_TOKEN_BPMS=<token> -e RT_ABOUT_BPMS="orders and contracts" \
+  ghcr.io/<owner>/<repo>:<tag>
+```
+
+Without `RT_INSTANCES`, it serves the one RT in `RT_URL` and `RT_TOKEN`, with no `rt` argument.
+
 ## Smaller results
 
 mcp-server-rt passes RT's REST responses through almost unchanged, which wastes a client's context:
@@ -56,7 +79,7 @@ and binary attachments as base64 (one PDF can be hundreds of kilobytes). So the 
 
 The affected tool descriptions are updated to say so. On a test RT, reading a ticket (the ticket, its
 history and four messages, one an Outlook email with a PDF) went from about 248,000 characters to 3,700.
-To serve mcp-server-rt's output unchanged, pass `--stdio=mcp-server-rt` instead. Tests: `npm ci && npm test`.
+To serve mcp-server-rt's output unchanged, pass `--stdio=mcp-server-rt` instead (one RT only). Tests: `npm ci && npm test`.
 
 ## Versions
 
